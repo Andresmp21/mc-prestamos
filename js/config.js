@@ -4,6 +4,6 @@
 // La clave anon es pública por diseño: la seguridad la da RLS (ver supabase/schema.sql).
 // NUNCA pongas aquí la clave "service_role".
 window.MCP_CONFIG={
-  SUPABASE_URL:"https://TU-PROYECTO.supabase.co",
-  SUPABASE_ANON_KEY:"TU_ANON_KEY"
+  SUPABASE_URL:"https://vuklmkegbeomynwklpid.supabase.co",
+  SUPABASE_ANON_KEY:"sb_publishable_RAU_4EjMprL8tdMxL2NAxA_QFdvQqDI"
 };
