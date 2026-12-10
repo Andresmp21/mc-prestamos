@@ -1454,7 +1454,19 @@ function executePendingDelete() {
   showToast("Préstamo eliminado");
 }
 
-// --- Tema, sesión y eventos globales ---
+// --- Tema, logos, sesión y eventos globales ---
+function applyAssetsLogos() {
+  const assets = window.ASSETS || {};
+  const logoUrl = assets.logo || assets.brandLogo || assets.img || "";
+  if (!logoUrl) return;
+  const hLogo = $("#hLogo");
+  if (hLogo && !hLogo.getAttribute("src")) hLogo.src = logoUrl;
+  const aLogo = $("#aLogo");
+  if (aLogo && !aLogo.getAttribute("src")) aLogo.src = logoUrl;
+  const lockImg = $("#lock img");
+  if (lockImg && !lockImg.getAttribute("src")) lockImg.src = logoUrl;
+}
+
 function applyTheme(theme) {
   const root = document.documentElement;
   if (theme === "dark") root.setAttribute("data-theme", "dark");
@@ -1466,12 +1478,16 @@ function applyTheme(theme) {
 }
 
 function renderAll() {
+  applyAssetsLogos();
   renderNav();
   renderView();
   updateCloudBadge();
 }
 
 function initSupabase() {
+  const authPanel = $("#auth");
+  if (authPanel) authPanel.hidden = true;
+
   const cfg = window.MC_CONFIG || window.SUPABASE_CONFIG || {};
   const url = cfg.supabaseUrl || cfg.SUPABASE_URL;
   const key = cfg.supabaseAnonKey || cfg.SUPABASE_ANON_KEY;
@@ -1481,8 +1497,14 @@ function initSupabase() {
       const user = data?.session?.user || null;
       state.user = user;
       const who = $("#who");
-      if (who) who.textContent = user?.email || user?.user_metadata?.name || "Usuario";
-    }).catch(() => {});
+      if (who) who.textContent = user?.email || user?.user_metadata?.name || "Neon DB";
+    }).catch(() => {
+      const who = $("#who");
+      if (who) who.textContent = "Neon DB";
+    });
+  } else {
+    const who = $("#who");
+    if (who) who.textContent = "Neon DB";
   }
 }
 
@@ -1513,7 +1535,7 @@ function bindGlobalEvents() {
   $("#dlGo")?.addEventListener("click", executePendingDelete);
 
   $("#cloud")?.addEventListener("click", () => {
-    if (state.syncStatus === "err") syncNow();
+    if (state.syncStatus === "err" || state.syncStatus === "idle") syncNow();
   });
 
   $("#hLogo")?.addEventListener("click", () => {
@@ -1559,6 +1581,7 @@ function bindGlobalEvents() {
 document.addEventListener("DOMContentLoaded", () => {
   loadLocalState();
   applyTheme(localStorage.getItem(THEME_KEY) || "system");
+  applyAssetsLogos();
   initSupabase();
   bindGlobalEvents();
   renderAll();
