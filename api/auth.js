@@ -29,7 +29,12 @@ module.exports = async (req, res) => {
       );
       const user = ins.rows[0];
       const displayName = String(name || "").trim() || cleanEmail.split("@")[0];
-      await db.query("update public.profiles set name = $1 where user_id = $2", [displayName, user.id]);
+      await db.query(
+        `insert into public.profiles (user_id, name, capital)
+         values ($1, $2, 0)
+         on conflict (user_id) do update set name = excluded.name`,
+        [user.id, displayName]
+      );
 
       const token = signToken(user);
       return res.status(200).json({ token, user: { id: user.id, email: user.email, name: displayName } });
