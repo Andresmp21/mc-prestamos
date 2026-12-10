@@ -1,4 +1,4 @@
-/* MC PRESTAMOS · lógica de la app (datos y login en Supabase) */
+/* MC PRESTAMOS · lógica de la app (API Node.js + PostgreSQL/Neon) */
 const $=s=>document.querySelector(s);
 const r2=v=>Math.round((v+Number.EPSILON)*100)/100;
 const S=v=>"S/ "+(+v||0).toLocaleString("es-PE",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -11,23 +11,37 @@ const esc=t=>String(t??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&g
 const NAMES={activo:"Activo",renovado:"Renovado",por_vencer:"Por vencer",vencido:"Vencido",pagado:"Pagado"};
 const CATS={interes:"Interés",capital_e_interes:"Capital e interés",pago_por_partes:"Por partes",cancelacion_anticipada:"Cancel. anticipada",cancelacion_total:"Cancel. total"};
 
-/* ===================== Supabase: estado, mapeo y sincronización ===================== */
+/* ===================== API / Estado / Sincronización ===================== */
 const cfg=window.MCP_CONFIG||{};
-let sb=null,ME=null,recovery=/type=recovery/.test(location.hash+location.search);
+const API_BASE=(cfg.API_BASE||"/api").replace(/\/+$/,"");
+const TOKEN_KEY="mcp_token";
+let ME=null,recovery=false;
 function emptyDB(){return{loans:[],payments:[],expenses:[],capital:0}}
 const nid=p=>p+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const okMail=t=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t);
+
+function getToken(){try{return localStorage.getItem(TOKEN_KEY)||""}catch(e){return""}}
+function setToken(t){try{if(t)localStorage.setItem(TOKEN_KEY,t);else localStorage.removeItem(TOKEN_KEY)}catch(e){}}
+
+async function api(path,opts={}){
+ const headers={"Content-Type":"application/json",...(opts.headers||{})};
+ const tok=getToken();
+ if(tok)headers.Authorization="Bearer "+tok;
+ const res=await fetch(API_BASE+path,{...opts,headers});
+ const data=await res.json().catch(()=>({}));
+ if(!res.ok)throw new Error(data.error||"Error HTTP "+res.status);
+ return data;
+}
+
 function errMsg(x){const m=(x&&x.message)||String(x||"");
- if(/Invalid login/i.test(m))return"Correo o contraseña incorrectos.";
- if(/Email not confirmed/i.test(m))return"Confirma tu correo (te enviamos un enlace) y vuelve a intentar.";
- if(/already registered|already been registered/i.test(m))return"Ese correo ya tiene cuenta. Inicia sesión.";
- if(/rate limit|too many|security purposes/i.test(m))return"Demasiados intentos. Espera un momento y vuelve a intentar.";
- if(/same password|should be different/i.test(m))return"La nueva contraseña debe ser distinta a la actual.";
- if(/schema cache|does not exist|relation .* does not exist/i.test(m))return"Faltan las tablas en Supabase: ejecuta supabase/schema.sql (ver README).";
+ if(/correo o contraseña|inválid/i.test(m))return"Correo o contraseña incorrectos.";
+ if(/ya tiene cuenta/i.test(m))return"Ese correo ya tiene cuenta. Inicia sesión.";
+ if(/3 usuarios/i.test(m))return"Límite máximo de 3 usuarios alcanzado.";
+ if(/does not exist|relation .* does not exist/i.test(m))return"Faltan las tablas en la base de datos: revisa el schema SQL.";
  if(/Failed to fetch|NetworkError|Load failed/i.test(m))return"Sin conexión con el servidor. Revisa tu internet.";
  return m||"Ocurrió un error inesperado."}
 
-/* Tablas: objeto de la app <-> fila de Supabase */
+/* Tablas: objeto de la app <-> fila en BD */
 const TBL={
  loans:{t:"loans",
   to:l=>({id:l.id,number:l.number==null?null:+l.number,first_name:l.firstName||"",last_name:l.lastName||"",dni:String(l.dni||""),phone:l.phone||"",amount:r2(+l.amount||0),monthly_rate:+l.monthlyRate||0,early_rate:+l.earlyRate||0,delivery_date:l.deliveryDate,due_date:l.dueDate,notes:l.notes||"",partners:l.partners||[],created_at:l.createdAt||(l.deliveryDate+"T12:00:00.000Z")}),
@@ -51,43 +65,71 @@ function cloud(st,msg){const c=document.querySelector("#cloud");if(!c)return;
 
 /* La app sigue mutando DB y llamando save(); aquí se sube solo lo que cambió */
 const save=()=>{sync()};
-async function sync(){unsaved=true;if(!ME||!sb)return;if(syncing){again=true;return}
+async function sync(){unsaved=true;if(!ME||!getToken())return;if(syncing){again=true;return}
  syncing=true;cloud("sync");
  try{do{again=false;await pushDiff()}while(again);unsaved=false;errShown=false;cloud("ok")}
  catch(x){cloud("err",errMsg(x));if(!errShown){errShown=true;say("No se pudo guardar en la nube: "+errMsg(x)+" Tus cambios siguen en pantalla; toca ☁ para reintentar.")}}
  finally{syncing=false}}
+
 async function pushDiff(){
  const cur={};KEYS.forEach(k=>{cur[k]=new Map(DB[k].map(x=>[x.id,JSON.stringify(TBL[k].to(x))]))});
- for(const k of KEYS){const up=[];cur[k].forEach((s,id)=>{if(SNAP[k].get(id)!==s)up.push(id)});
-  for(let i=0;i<up.length;i+=300){const ids=up.slice(i,i+300);
-   const rows=ids.map(id=>({...JSON.parse(cur[k].get(id)),user_id:ME.id}));
-   const{error}=await sb.from(TBL[k].t).upsert(rows,{onConflict:"user_id,id"});if(error)throw error;
-   ids.forEach(id=>SNAP[k].set(id,cur[k].get(id)))}}
- for(const k of ["payments","expenses","loans"]){const del=[...SNAP[k].keys()].filter(id=>!cur[k].has(id));
-  for(let i=0;i<del.length;i+=100){const ids=del.slice(i,i+100);
-   const{error}=await sb.from(TBL[k].t).delete().eq("user_id",ME.id).in("id",ids);if(error)throw error;
-   ids.forEach(id=>SNAP[k].delete(id))}}
- if(DB.capital!==SNAP.capital)await pushProfile(true)}
+ const upserts={loans:[],payments:[],expenses:[]},deletes={loans:[],payments:[],expenses:[]};
+ const appliedUp={loans:[],payments:[],expenses:[]},appliedDel={loans:[],payments:[],expenses:[]};
+
+ for(const k of KEYS){
+  const ids=[];
+  cur[k].forEach((s,id)=>{if(SNAP[k].get(id)!==s)ids.push(id)});
+  if(ids.length){
+   upserts[k]=ids.map(id=>JSON.parse(cur[k].get(id)));
+   appliedUp[k]=ids;
+  }
+ }
+ for(const k of ["payments","expenses","loans"]){
+  const del=[...SNAP[k].keys()].filter(id=>!cur[k].has(id));
+  if(del.length){
+   deletes[k]=del;
+   appliedDel[k]=del;
+  }
+ }
+ const capChanged=DB.capital!==SNAP.capital;
+ const profile=capChanged?{name:ME.name||"",avatar:ME.avatar||null,capital:DB.capital||0}:null;
+
+ if(!appliedUp.loans.length&&!appliedUp.payments.length&&!appliedUp.expenses.length&&
+    !appliedDel.loans.length&&!appliedDel.payments.length&&!appliedDel.expenses.length&&!profile)return;
+
+ await api("/sync",{method:"POST",body:JSON.stringify({upserts,deletes,profile})});
+
+ KEYS.forEach(k=>{
+  appliedUp[k].forEach(id=>SNAP[k].set(id,cur[k].get(id)));
+  appliedDel[k].forEach(id=>SNAP[k].delete(id));
+ });
+ if(capChanged)SNAP.capital=DB.capital||0;
+}
+
 async function pushProfile(strict){
  const cap=DB.capital||0;
- const{error}=await sb.from("profiles").upsert({user_id:ME.id,name:ME.name||"",avatar:ME.avatar||null,capital:cap});
- if(error){if(strict)throw error;cloud("err",errMsg(error));return}
- SNAP.capital=cap}
+ try{
+  await api("/sync",{method:"POST",body:JSON.stringify({profile:{name:ME.name||"",avatar:ME.avatar||null,capital:cap}})});
+  SNAP.capital=cap;
+ }catch(err){
+  if(strict)throw err;
+  cloud("err",errMsg(err));
+ }
+}
 
-/* Carga inicial (pagina de 1000 en 1000: Supabase limita cada petición) */
-async function fetchAll(table){let all=[],from=0;
- for(;;){const{data,error}=await sb.from(table).select("*").order("created_at",{ascending:true}).order("id",{ascending:true}).range(from,from+999);
-  if(error)throw error;all=all.concat(data);if(data.length<1000)break;from+=1000}
- return all}
 async function loadAll(){
- const[lo,pa,ex,pr]=await Promise.all([fetchAll("loans"),fetchAll("payments"),fetchAll("expenses"),sb.from("profiles").select("*").eq("user_id",ME.id).maybeSingle()]);
- if(pr.error)throw pr.error;
- let p=pr.data;
- if(!p){const ins=await sb.from("profiles").upsert({user_id:ME.id,name:ME.name,capital:0}).select().single();if(ins.error)throw ins.error;p=ins.data}
- ME.name=p.name||ME.name;if(p.avatar)ME.avatar=p.avatar;else delete ME.avatar;
- DB={loans:lo.map(TBL.loans.from),payments:pa.map(TBL.payments.from),expenses:ex.map(TBL.expenses.from),capital:+p.capital||0};
- SNAP=makeSnap();lastLoad=Date.now()}
-
+ const d=await api("/data",{method:"GET"});
+ const p=d.profile||{};
+ if(p.name)ME.name=p.name;
+ if(p.avatar)ME.avatar=p.avatar;else delete ME.avatar;
+ DB={
+  loans:(d.loans||[]).map(TBL.loans.from),
+  payments:(d.payments||[]).map(TBL.payments.from),
+  expenses:(d.expenses||[]).map(TBL.expenses.from),
+  capital:+p.capital||0
+ };
+ SNAP=makeSnap();lastLoad=Date.now();
+}
 
 function split({amount,category,remP,remI}){
  amount=r2(amount);remP=r2(Math.max(0,remP));remI=r2(Math.max(0,remI));
@@ -197,7 +239,6 @@ function fichaPages(s){
  const sy=227.34+H2+14.18,n=4,cw=(X1-X0)/n;
  RR(X0,sy,X1-X0,59.5,FC.lt,FC.bd);
  const cols=[["Capital pendiente",S(s.remP),FC.dk,9.8],["Total pagado",S(s.total),FC.gn,9.8],[`Si paga antes (${l.earlyRate}%)`,S(s.pendEarly),FC.gn,7.8],[`Saldo al vencimiento (${l.monthlyRate}%)`,S(s.pendDue),FC.dk,9.8]];
- 
  cols.forEach((c,i)=>{const x=X0+cw*i;if(i)L(x,sy+8.5,x,sy+51.01,FC.bd2);T(x+9.92,sy+17,c[0],7.2,0,FC.gy);T(x+9.92,sy+34.57,c[1],c[3],1,c[2])});
  const ty=sy+59.5+25.53;
  T(X0,ty,`Registro detallado de pagos recibidos (${ps.length})`,9.5,1,FC.dk);T(556.09,ty,"Interés cobrado: "+S(s.ip),8,0,FC.gy,"r");
@@ -295,8 +336,7 @@ function chartSVG(m,ks){const mo=ks.slice(0,6).reverse(),W=640,H=250,pl=48,pb=28
   g+=`<rect x="${cx-bw-2}" y="${y(a)}" width="${bw}" height="${H-pb-y(a)}" rx="3" style="fill:var(--ok)"/><rect x="${cx+2}" y="${y(b)}" width="${bw}" height="${H-pb-y(b)}" rx="3" style="fill:var(--bad)"/><text x="${cx}" y="${H-10}" text-anchor="middle" style="fill:var(--mut);font-size:11px">${lbm(k)}</text>`;
   if(a)g+=`<text x="${cx-bw/2-2}" y="${y(a)-4}" text-anchor="middle" style="fill:var(--tx);font-size:9px">${Math.round(a)}</text>`;
   if(b)g+=`<text x="${cx+bw/2+2}" y="${y(b)-4}" text-anchor="middle" style="fill:var(--tx);font-size:9px">${Math.round(b)}</text>`});
- return `<div class="card"><b>Ingresos vs gastos por mes</b> <small style="color:var(--mut)">(S/ · últimos 6 meses)</small><div class="row" style="margin:6px 0;font-size:13px"><span><span style="color:var(--ok)">■</span> Ingresos cobrados</span><span><span style="color:var(--bad)">■</span> Gastos</span></div><svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${g}</svg></div>
- `}
+ return `<div class="card"><b>Ingresos vs gastos por mes</b> <small style="color:var(--mut)">(S/ · últimos 6 meses)</small><div class="row" style="margin:6px 0;font-size:13px"><span><span style="color:var(--ok)">■</span> Ingresos cobrados</span><span><span style="color:var(--bad)">■</span> Gastos</span></div><svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${g}</svg></div>`}
 function vStats(){
  const m={};const g=k=>m[k]||(m[k]={ing:0,cap:0,int:0,otor:0,gas:0});
  const SH=sharesMap();
@@ -446,73 +486,71 @@ const socioActions=x=>"";
 function vSocios(){const L=accountsList(),act=L.filter(x=>x.status==="activo");
  return `<div class="grid"><div class="card kpi"><small>Cuentas activas</small><b>${act.length}</b></div><div class="card kpi"><small>Saldo total de las cuentas activas</small><b>${S(r2(act.reduce((a,x)=>a+x.saldo,0)))}</b></div></div>
  <div class="card tablewrap"><table><tr><th>Socio</th><th>Estado</th><th>Saldo actual</th><th></th></tr>${L.map(x=>`<tr><td><span style="display:inline-flex;align-items:center">${avHTML({name:x.name,avatar:x.avatar},28)}${esc(x.name)}${x.me?" <small style='color:var(--mut)'>&nbsp;(tú)</small>":""}</span></td><td><span class="badge ${x.status==="activo"?"pagado":"vencido"}">${x.status==="activo"?"Activo":"Desvinculado"}</span></td><td><b>${S(x.saldo)}</b></td><td>${socioActions(x)}</td></tr>`).join("")}</table></div>`}
-/* ===================== Autenticación (Supabase Auth) y perfil ===================== */
+
+/* ===================== Autenticación (JWT) y perfil ===================== */
 const busy=(s,on)=>{const b=document.querySelector(s);if(b)b.disabled=on};
 function vPerfil(){const a=ACC()||{name:"",user:""};
  return `<div class="card" style="max-width:520px"><div class="row" style="margin:0 0 12px;gap:16px;flex-wrap:nowrap"><span>${avHTML(a,84)}</span><div><b style="font-size:17px">${esc(a.name)}</b><div class="am">${esc(a.user)}</div><div class="row" style="margin:8px 0 0"><button class="btn sm" id="avUp">Cambiar foto</button>${a.avatar?`<button class="btn ghost sm" id="avDel">Quitar foto</button>`:""}</div></div></div>
  <label>Nombre</label><input id="pfName" value="${esc(a.name)}"><label>Correo</label><input value="${esc(a.user)}" disabled>
- <label>Nueva contraseña (déjalo vacío para no cambiarla)</label><input id="pfPw" type="password" autocomplete="new-password" placeholder="Mínimo 8 caracteres">
+ <label>Nueva contraseña (déjalo vacío para no cambiarla)</label><input id="pfPw" type="password" autocomplete="new-password" placeholder="Mínimo 6 caracteres">
  <div class="row" style="margin:14px 0 0"><button class="btn" id="pfSave">Guardar cambios</button></div><small class="err" id="pfErr"></small></div>
- <div class="card" style="max-width:520px;margin-top:12px"><b>Respaldo de datos</b><p class="am" style="text-align:left">Tus datos viven en tu base de Supabase. Aquí puedes descargar una copia (JSON) o importar una anterior (reemplaza lo actual).</p><div class="row" style="margin:0"><button class="btn ghost sm" id="bkExp">Descargar respaldo</button><button class="btn ghost sm" id="bkImp">Importar respaldo</button></div></div>`}
+ <div class="card" style="max-width:520px;margin-top:12px"><b>Respaldo de datos</b><p class="am" style="text-align:left">Tus datos viven en tu base de datos en Neon. Aquí puedes descargar una copia (JSON) o importar una anterior (reemplaza lo actual).</p><div class="row" style="margin:0"><button class="btn ghost sm" id="bkExp">Descargar respaldo</button><button class="btn ghost sm" id="bkImp">Importar respaldo</button></div></div>`}
 const readAvatar=f=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=()=>{const c=document.createElement("canvas");c.width=c.height=160;const m=Math.min(im.width,im.height);c.getContext("2d").drawImage(im,(im.width-m)/2,(im.height-m)/2,m,m,0,0,160,160);ok(c.toDataURL("image/jpeg",.85))};im.onerror=no;im.src=r.result};r.onerror=no;r.readAsDataURL(f)});
+
 async function saveProfile(){const e=$("#pfErr"),nm=$("#pfName").value.trim(),pw=$("#pfPw").value;e.textContent="";
  if(!nm){e.textContent="Escribe tu nombre.";return}
- if(pw&&pw.length<8){e.textContent="La contraseña debe tener al menos 8 caracteres.";return}
+ if(pw&&pw.length<6){e.textContent="La contraseña debe tener al menos 6 caracteres.";return}
  busy("#pfSave",true);
- try{if(pw){const{error}=await sb.auth.updateUser({password:pw});if(error)throw error}
-  ME.name=nm;await pushProfile(true);setWho();render();say(pw?"Perfil y contraseña actualizados.":"Perfil actualizado.")}
- catch(x){e.textContent=errMsg(x);busy("#pfSave",false)}}
+ try{if(pw)await api("/auth",{method:"POST",body:JSON.stringify({action:"change_password",newPassword:pw})});
+  ME.name=nm;await pushProfile(true);if($("#pfPw"))$("#pfPw").value="";setWho();render();say(pw?"Perfil y contraseña actualizados.":"Perfil actualizado.")}
+ catch(x){e.textContent=errMsg(x)}
+ finally{busy("#pfSave",false)}}
+
 function enter(){ensureNumbers();$("#auth").hidden=true;setWho();render();check();cloud("ok")}
+
 async function startSession(user){
  $("#boot").hidden=false;
- try{ME={id:user.id,user:user.email,name:(user.user_metadata&&user.user_metadata.name)||String(user.email).split("@")[0]};
+ try{ME={id:user.id,user:user.email,name:user.name||String(user.email).split("@")[0],...(user.avatar?{avatar:user.avatar}:{})};
   await loadAll();recovery=false;enter()}
  catch(x){ME=null;throw x}
  finally{$("#boot").hidden=true}}
+
 async function logout(){
  if(ME&&unsaved){try{await sync()}catch(e){}if(unsaved&&!confirm("Hay cambios sin guardar en la nube. Si cierras sesión se perderán. ¿Cerrar sesión de todos modos?"))return}
- ME=null;DB=emptyDB();SNAP=makeSnap();unsaved=false;$("#view").innerHTML="";cloud("");
- try{await sb.auth.signOut()}catch(e){}
+ ME=null;DB=emptyDB();SNAP=makeSnap();unsaved=false;setToken("");$("#view").innerHTML="";cloud("");
  showAuth()}
+
 async function doLogin(){const e=$("#e1"),em=$("#lu").value.trim().toLowerCase(),pw=$("#lp").value;e.textContent="";
- if(!sb){return}
  if(!okMail(em)||!pw){e.textContent="Escribe tu correo y contraseña.";return}
  busy("#bLogin",true);
- try{const{data,error}=await sb.auth.signInWithPassword({email:em,password:pw});if(error)throw error;$("#lp").value="";await startSession(data.user)}
+ try{const d=await api("/auth",{method:"POST",body:JSON.stringify({action:"login",email:em,password:pw})});
+  setToken(d.token);$("#lp").value="";await startSession(d.user)}
  catch(x){e.textContent=errMsg(x)}
  finally{busy("#bLogin",false)}}
+
 async function doReg(){const e=$("#e2"),name=$("#rn").value.trim(),em=$("#ru").value.trim().toLowerCase(),p=$("#rp").value;e.textContent="";
- if(!sb)return;
  if(!name||!okMail(em)){e.textContent="Escribe tu nombre y un correo válido.";return}
- if(p.length<8){e.textContent="La contraseña debe tener al menos 8 caracteres.";return}
+ if(p.length<6){e.textContent="La contraseña debe tener al menos 6 caracteres.";return}
  if(p!==$("#rp2").value){e.textContent="Las contraseñas no coinciden.";return}
  busy("#bReg",true);
- try{const{data,error}=await sb.auth.signUp({email:em,password:p,options:{data:{name},emailRedirectTo:location.origin+location.pathname}});if(error)throw error;
-  if(data.session){await startSession(data.session.user)}
-  else if(data.user&&Array.isArray(data.user.identities)&&!data.user.identities.length){e.textContent="Ese correo ya tiene cuenta. Inicia sesión."}
-  else{say("Cuenta creada. Revisa tu correo para confirmarla y luego inicia sesión.");$("#lu").value=em;panel("pLogin")}}
+ try{const d=await api("/auth",{method:"POST",body:JSON.stringify({action:"register",name,email:em,password:p})});
+  setToken(d.token);$("#rp").value=$("#rp2").value="";await startSession(d.user)}
  catch(x){e.textContent=errMsg(x)}
  finally{busy("#bReg",false)}}
+
 async function doFind(){const e=$("#e3"),em=$("#fu").value.trim().toLowerCase();e.textContent="";
- if(!sb)return;
  if(!okMail(em)){e.textContent="Escribe el correo de tu cuenta.";return}
- busy("#bFind",true);
- try{const{error}=await sb.auth.resetPasswordForEmail(em,{redirectTo:location.origin+location.pathname});if(error)throw error;
-  say("Si el correo tiene cuenta, te enviamos un enlace para crear una nueva contraseña.");$("#lu").value=em;panel("pLogin")}
- catch(x){e.textContent=errMsg(x)}
- finally{busy("#bFind",false)}}
+ say("Contacta al administrador del sistema para restablecer tu contraseña.");panel("pLogin")}
+
 async function doNewPw(){const e=$("#e4"),p=$("#np1").value;e.textContent="";
- if(!sb)return;
- if(p.length<8){e.textContent="La contraseña debe tener al menos 8 caracteres.";return}
+ if(p.length<6){e.textContent="La contraseña debe tener al menos 6 caracteres.";return}
  if(p!==$("#np2").value){e.textContent="Las contraseñas no coinciden.";return}
  busy("#bNewPw",true);
- try{const{error}=await sb.auth.updateUser({password:p});if(error)throw error;
-  recovery=false;try{history.replaceState(null,"",location.pathname)}catch(_){}
-  $("#np1").value=$("#np2").value="";
-  const{data}=await sb.auth.getSession();say("Contraseña actualizada.");
-  if(data.session)await startSession(data.session.user);else panel("pLogin")}
+ try{await api("/auth",{method:"POST",body:JSON.stringify({action:"change_password",newPassword:p})});
+  recovery=false;$("#np1").value=$("#np2").value="";say("Contraseña actualizada.");panel("pLogin")}
  catch(x){e.textContent=errMsg(x)}
  finally{busy("#bNewPw",false)}}
+
 $("#bLogin").onclick=doLogin;$("#bReg").onclick=doReg;$("#bFind").onclick=doFind;$("#bNewPw").onclick=doNewPw;
 $("#goForgot").onclick=()=>panel("pForgot");$("#goReg").onclick=()=>panel("pReg");$("#goLogin1").onclick=$("#goLogin2").onclick=()=>panel("pLogin");
 $("#auth").addEventListener("keydown",e=>{if(e.key!=="Enter")return;const v=["pLogin","pReg","pForgot","pNew"].find(p=>!$("#"+p).hidden);const b={pLogin:"bLogin",pReg:"bReg",pForgot:"bFind",pNew:"bNewPw"}[v];if(b)$("#"+b).click()});
@@ -534,17 +572,15 @@ $("#cloud").onclick=()=>{if(unsaved&&!syncing)sync()};
 
 /* Arranque */
 async function boot(){
- const lib=window.supabase&&window.supabase.createClient;
- const ok=cfg.SUPABASE_URL&&cfg.SUPABASE_ANON_KEY&&!/TU-PROYECTO|TU_ANON/i.test(cfg.SUPABASE_URL+cfg.SUPABASE_ANON_KEY);
- if(!lib){showAuth();$("#e1").textContent="No se pudo cargar Supabase. Revisa tu conexión a internet.";return}
- if(!ok){showAuth();$("#e1").textContent="Falta configurar Supabase: edita js/config.js (ver README).";return}
- sb=window.supabase.createClient(cfg.SUPABASE_URL,cfg.SUPABASE_ANON_KEY);
- sb.auth.onAuthStateChange(ev=>{
-  if(ev==="PASSWORD_RECOVERY"){recovery=true;setTimeout(showAuth,0)}
-  else if(ev==="SIGNED_OUT"&&ME){setTimeout(()=>{ME=null;DB=emptyDB();SNAP=makeSnap();$("#view").innerHTML="";showAuth()},0)}});
- let s=null;try{s=(await sb.auth.getSession()).data.session}catch(e){}
- if(s&&!recovery){try{await startSession(s.user)}catch(x){showAuth();$("#e1").textContent=errMsg(x)}}
- else showAuth()}
+ if(!getToken()){showAuth();return}
+ try{
+  const me=await api("/auth",{method:"POST",body:JSON.stringify({action:"me"})});
+  await startSession(me.user);
+ }catch(x){
+  setToken("");
+  showAuth();
+ }
+}
 window.addEventListener("online",()=>{if(unsaved&&!syncing)sync()});
 setInterval(()=>{if(unsaved&&!syncing&&ME)sync()},30000);
 window.addEventListener("beforeunload",e=>{if(unsaved||syncing){e.preventDefault();e.returnValue=""}});
@@ -577,4 +613,3 @@ let lastDay=iso();
 function check(){if(!logged())return;if(lastDay!==iso()){lastDay=iso();render();return}calcRem(DB.loans.map(l=>summary(l)));alertsOnce()}
 setInterval(check,6e4);document.addEventListener("visibilitychange",()=>{if(!document.hidden)check()});
 boot();
-
