@@ -402,7 +402,7 @@ function openPay(id,payId){
  $("#pTitle").textContent=(p?"Editar pago de ":"Pago de ")+s.name;$("#savePay").textContent=p?"Guardar cambios":"Registrar";
  $("#pInfo").textContent=`Interés pendiente ${S(s.remI)} · Capital pendiente ${S(s.remP)} · Total al vencer ${S(s.pendDue)}`;
  $("#pdate").value=p?p.date:iso();$("#pcat").value=p?p.category:"interes";$("#pmet").value=p?p.method:"Efectivo";
- $("#pamt").value=p?p.amount:(s.remI||"");if(p)$("#pamt").dataset.t=1;else delete $("#pamt").dataset.t;prev();$("#dPay").showModal()}
+ $("#pamt").value=p?p.amount:(s.remI||"");if(p)$("#pamt").dataset.t=1;else delete $("#pamt").dataset.t;prev();disableAutocomplete($("#dPay"));$("#dPay").showModal()}
 function alloc(s,a,c){const r=split({amount:r2(a),category:c,remP:s.remP,remI:c==="cancelacion_anticipada"?s.remIE:s.remI});return{m:0,p:r.p,i:r.i}}
 function prev(){
  const l=DB.loans.find(x=>x.id===$("#dPay").dataset.id);if(!l)return;const s=summary(l,$("#pdate").value||iso(),3,$("#dPay").dataset.edit||null);
@@ -414,7 +414,7 @@ function prev(){
 document.addEventListener("click",e=>{
  const t=e.target;
  const ey=t.closest&&t.closest("[data-eye]");if(ey){const i=$("#"+ey.dataset.eye);i.type=i.type==="password"?"text":"password";ey.textContent=i.type==="password"?"👁":"🙈";return}
- if(t.id==="capAdd"){$("#capInfo").textContent="Aportado hasta ahora: "+S(DB.capital);$("#capIn").value="";$("#capSet").value="";$("#dCap").showModal();return}
+ if(t.id==="capAdd"){$("#capInfo").textContent="Aportado hasta ahora: "+S(DB.capital);$("#capIn").value="";$("#capSet").value="";disableAutocomplete($("#dCap"));$("#dCap").showModal();return}
  const dd=t.closest&&t.closest("[data-day]");if(dd){calSel=dd.dataset.day;render();return}
  if(t.dataset.cal){calM=addM(calM+"-01",+t.dataset.cal).slice(0,7);render();return}
  if(t.dataset.print){openPrint(t.dataset.print);return}
@@ -462,16 +462,23 @@ function resolveUid(n){const a=accountsList().find(x=>x.uid!=="me"&&x.status==="
 function hideSug(){document.querySelectorAll(".sg").forEach(x=>x.remove())}
 function showSug(inp){hideSug();const q=normT(inp.value),list=sugItems().filter(x=>normT(x.name).includes(q)&&normT(x.name)!==q).slice(0,8);if(!list.length)return;
  const box=document.createElement("div");box.className="sg";box.innerHTML=list.map(x=>`<div class="sgi" data-uid="${esc(x.uid)}">${esc(x.name)}</div>`).join("");inp.parentElement.append(box)}
-document.addEventListener("focusin",e=>{if(e.target.classList&&e.target.classList.contains("pn"))showSug(e.target)});
+document.addEventListener("focusin",e=>{if(e.target&&e.target.matches&&e.target.matches("input:not([type=password]),textarea,select"))e.target.setAttribute("autocomplete","off");if(false){if(e.target.classList&&e.target.classList.contains("pn"))showSug(e.target)}});
 document.addEventListener("mousedown",e=>{const it=e.target.closest&&e.target.closest(".sgi");if(it){e.preventDefault();const inp=it.closest(".prow").querySelector(".pn");inp.value=it.textContent;inp.dataset.uid=it.dataset.uid||"";hideSug()}else if(!(e.target.classList&&e.target.classList.contains("pn")))hideSug()});
 function addPRow(name,pct,uid){const d=document.createElement("div");d.className="prow";d.innerHTML=`<input class="pn" autocomplete="off" placeholder="Socio o usuario" data-uid="${esc(uid||"")}" value="${esc(name)}"><input class="pp" type="number" min="0" max="100" step="0.01" placeholder="%" value="${pct}"><button class="btn ghost sm pdel" type="button">✕</button>`;$("#partners").append(d)}
 function updPSum(){const t=r2([...document.querySelectorAll(".pp")].reduce((a,i)=>a+(+i.value||0),0));$("#pSum").textContent="Total: "+t+" %";$("#pSum").style.color=Math.abs(t-100)<.01?"var(--ok)":"var(--bad)"}
-function openLoanForm(l,pre){editLoan=l?l.id:null;const a=ACC()||{name:"Yo"},v=l||pre||{},set=(i,x)=>{$("#"+i).value=x??""};
+function disableAutocomplete(root){
+ const scope=root||document;
+ scope.querySelectorAll("input,textarea,select").forEach(el=>{
+  if(el.type==="password")return;
+  el.setAttribute("autocomplete","off");
+ });
+}
+function openLoanForm(l,pre){editLoan=l?l.id:null;const a=ACC()||{name:"Yo"},v=l||pre||{},set=(i,x)=>{const el=$("#"+i);if(!el)return;el.value=x??"";if(el.tagName==="INPUT"||el.tagName==="TEXTAREA")el.setAttribute("autocomplete","off")};
  $("#lTitle").textContent=l?"Editar ficha de préstamo":"Nueva ficha de préstamo";$("#saveLoan").textContent=l?"Guardar cambios":"Guardar";
  set("fn",v.firstName);set("ln",v.lastName);set("dni",v.dni);set("ph",v.phone);set("amt",l?l.amount:"");set("dd",l?l.deliveryDate:iso());set("due",l?l.dueDate:addM(iso(),1));
  set("mr",l?l.monthlyRate:10);set("er",l?l.earlyRate:5);set("nt",l?l.notes:"");
  $("#partners").innerHTML="";(l&&l.partners&&l.partners.length?l.partners:[{name:a.name,pct:100,uid:a.uid}]).forEach(p=>addPRow(p.name,p.pct,p.uid));
- updPSum();calc();$("#dLoan").showModal()}
+ updPSum();calc();disableAutocomplete($("#dLoan"));$("#dLoan").showModal()}
 function openHist(id){const l=DB.loans.find(x=>x.id===id),s=summary(l);$("#hTitle").textContent="Pagos de "+l.firstName+" "+l.lastName;
   const ps=DB.payments.filter(p=>p.loanId===l.id).sort((a,b)=>b.date.localeCompare(a.date));
   const partRem=p=>(p.category==="pago_por_partes"&&s.st!=="pagado"&&s.pendDue>0)?`<div class="partial-due" style="margin-top:4px">Falta pagar: ${S(s.pendDue)}</div>`:"";
