@@ -44,8 +44,8 @@ function errMsg(x){const m=(x&&x.message)||String(x||"");
 /* Tablas: objeto de la app <-> fila en BD */
 const TBL={
  loans:{t:"loans",
-  to:l=>({id:l.id,number:l.number==null?null:+l.number,first_name:l.firstName||"",last_name:l.lastName||"",dni:String(l.dni||""),phone:l.phone||"",amount:r2(+l.amount||0),monthly_rate:+l.monthlyRate||0,early_rate:+l.earlyRate||0,delivery_date:l.deliveryDate,due_date:l.dueDate,notes:l.notes||"",partners:l.partners||[],created_at:l.createdAt||(l.deliveryDate+"T12:00:00.000Z")}),
-  from:r=>({id:r.id,number:r.number,createdAt:r.created_at,firstName:r.first_name,lastName:r.last_name,dni:r.dni,phone:r.phone||"",amount:+r.amount,monthlyRate:+r.monthly_rate,earlyRate:+r.early_rate,deliveryDate:r.delivery_date,dueDate:r.due_date,notes:r.notes||"",partners:r.partners||[],partnerUids:[...new Set((r.partners||[]).map(p=>p.uid).filter(Boolean))]})},
+  to:l=>({id:l.id,number:l.number==null?null:String(l.number),first_name:l.firstName||"",last_name:l.lastName||"",dni:String(l.dni||""),phone:l.phone||"",amount:r2(+l.amount||0),monthly_rate:+l.monthlyRate||0,early_rate:+l.earlyRate||0,delivery_date:l.deliveryDate,due_date:l.dueDate,notes:l.notes||"",partners:l.partners||[],created_at:l.createdAt||(l.deliveryDate+"T12:00:00.000Z")}),
+  from:r=>({id:r.id,number:r.number==null?"":String(r.number),createdAt:r.created_at,firstName:r.first_name,lastName:r.last_name,dni:r.dni,phone:r.phone||"",amount:+r.amount,monthlyRate:+r.monthly_rate,earlyRate:+r.early_rate,deliveryDate:r.delivery_date,dueDate:r.due_date,notes:r.notes||"",partners:r.partners||[],partnerUids:[...new Set((r.partners||[]).map(p=>p.uid).filter(Boolean))]})},
  payments:{t:"payments",
   to:p=>({id:p.id,loan_id:p.loanId,date:p.date,amount:r2(+p.amount||0),principal_portion:r2(+p.principalPortion||0),interest_portion:r2(+p.interestPortion||0),category:p.category||"interes",method:p.method||"Efectivo",extended_due_date:p.extendedDueDate||null,created_at:p.createdAt||(p.date+"T12:00:00.000Z")}),
   from:r=>({id:r.id,loanId:r.loan_id,date:r.date,amount:+r.amount,principalPortion:+r.principal_portion,interestPortion:+r.interest_portion,category:r.category,method:r.method,createdAt:r.created_at,...(r.extended_due_date?{extendedDueDate:r.extended_due_date}:{})})},
@@ -156,8 +156,10 @@ function summary(loan,today=iso(),warn=3,ex=null){
  const paid=remP<=.01&&ci+.01>=(early?ce:cm);
  const renewed=!paid&&ren>0;
  const st=paid?"pagado":days<0?"vencido":days<=warn?"por_vencer":renewed?"renovado":"activo";
+ const hasPartials=ps.some(p=>p.category==="pago_por_partes");
+ const remainingPart=r2(Math.max(0,remP+Math.max(0,target-ci)));
  return{cm,ce,loan,name:(loan.firstName+" "+loan.lastName).trim(),due,days,st,pp,ip,total:r2(pp+ip),cancelDate:paid&&ps.length?ps[ps.length-1].date:"",remP:paid?0:remP,
-  remI:paid?0:r2(Math.max(0,cm-ci)),remIE:paid?0:r2(Math.max(0,ce-ci)),pendDue:paid?0:pendDue,pendEarly:paid?0:pendEarly,ren,count:ps.length}}
+  remI:paid?0:r2(Math.max(0,cm-ci)),remIE:paid?0:r2(Math.max(0,ce-ci)),pendDue:paid?0:pendDue,pendEarly:paid?0:pendEarly,ren,count:ps.length,hasPartials,remainingPart:paid?0:remainingPart}}
 
 let tab="resumen",q="",fil="todos";
 const TABS=[["resumen","Resumen"],["prestamos","Préstamos"],["calendario","Calendario"],["historial","Historial"],["gastos","Gastos"],["stats","Estadísticas"],["socios","Socios"]];
@@ -169,6 +171,9 @@ function render(){
  calcRem(sums);alertsOnce();refreshClient();
 }
 const normN=t=>String(t||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim();
+const normKey=t=>normN(t).replace(/\s+/g," ");
+const clientKeyOf=l=>normKey((l.firstName||"")+" "+(l.lastName||""))+"|"+String(l.dni||"").trim();
+const loansByClientKey=ckey=>DB.loans.filter(l=>clientKeyOf(l)===ckey);
 function myShare(l){const ps=l.partners;if(!ps||!ps.length)return 1;const me=ACC()||{};
  const hit=ps.find(p=>p.uid?(me.uid&&p.uid===me.uid):[me.name,me.user].some(n=>n&&normN(n)===normN(p.name)));
  return hit?(Number(hit.pct)||0)/100:0}
@@ -176,9 +181,32 @@ const sharesMap=()=>{const m={};DB.loans.forEach(l=>{m[l.id]=myShare(l)});return
 let sharedDelta=()=>0;
 const saldoMine=()=>r2(saldoLocal()+sharedDelta());
 const shText=l=>{const f=myShare(l);return Math.round(f*10000)/100+" % · "+S(r2(l.amount*f))};
-const codeOf=l=>l.number?"N° "+String(l.number).padStart(6,"0"):"";
-const nextNumber=()=>DB.loans.reduce((m,l)=>Math.max(m,+l.number||0),0)+1;
-function ensureNumbers(){let n=nextNumber(),ch=false;DB.loans.filter(l=>!l.number).sort((a,b)=>String(a.createdAt||a.deliveryDate).localeCompare(String(b.createdAt||b.deliveryDate))).forEach(l=>{l.number=n++;ch=true});if(ch)save()}
+const dniSuffix3=dni=>String(dni||"").replace(/\D/g,"").slice(-3).padStart(3,"0");
+function nextReceiptNumber(dni){
+ const pref=dniSuffix3(dni)+"-";
+ let maxSeq=0;
+ DB.loans.forEach(l=>{
+  const raw=String(l.number||"").trim();
+  const m=raw.match(/^(\d{3})-(\d+)$/);
+  if(m&&m[1]===dniSuffix3(dni)){
+   const n=parseInt(m[2],10)||0;
+   if(n>maxSeq)maxSeq=n;
+  }
+ });
+ return pref+String(maxSeq+1).padStart(3,"0");
+}
+const codeOf=l=>{
+ const raw=String(l.number||"").trim();
+ if(!raw)return"";
+ if(/^\d{3}-\d+$/.test(raw))return "N° "+raw;
+ return "N° "+raw.padStart(6,"0");
+};
+function ensureNumbers(){
+ let ch=false;
+ const sorted=DB.loans.filter(l=>!l.number).sort((a,b)=>String(a.createdAt||a.deliveryDate).localeCompare(String(b.createdAt||b.deliveryDate)));
+ sorted.forEach(l=>{l.number=nextReceiptNumber(l.dni);ch=true});
+ if(ch)save();
+}
 function partnersOf(l){return l.partners&&l.partners.length?l.partners:[{name:(ACC()||{name:"Yo"}).name,pct:100}]}
 function partnersHTML(sums){if(!sums.some(x=>(x.loan.partners||[]).length>1))return"";
  const m={};sums.forEach(x=>partnersOf(x.loan).forEach(p=>{const k=p.name.toLowerCase(),o=m[k]||(m[k]={n:p.name,cap:0,inc:0,pend:0,inv:0}),f=p.pct/100;o.inv+=x.loan.amount*f;if(x.st!=="pagado"){o.cap+=x.remP*f;o.pend+=x.pendDue*f}o.inc+=x.ip*f}));
@@ -274,7 +302,9 @@ const ficha=s=>`<div class="fh">
 <div class="fb"><h4>MONTO SOLICITADO</h4><div class="fr"><span>Monto</span><div>${S(s.loan.amount)}</div></div><div class="fr"><span>Interés</span><div>${s.loan.monthlyRate}%</div></div><div class="fr"><span>Interés</span><div>${s.loan.earlyRate}%</div></div></div>
 <div class="fb"><div class="fr"><span>Fecha de Entrega</span><div>${dmy(s.loan.deliveryDate)}</div></div><div class="fr"><span>Fecha Límite</span><div>${dmy(s.due)}</div></div></div>
 <div class="fb"><div class="fr"><span>Interés a Pagar por mes</span><div>${S(s.cm)}</div></div><div class="fr"><span>Interés a Pagar antes de cumplirse el mes</span><div>${S(s.ce)}</div></div></div></div>`;
-function loanCard(s){return `<div class="card loan"><div class="sum"><div class="sn"><b>${esc(codeOf(s.loan)||"Préstamo")}</b><small>Entrega ${dmy(s.loan.deliveryDate)}</small></div>
+function loanCard(s){
+ const showPartialRem=s.st!=="pagado"&&s.hasPartials&&s.remainingPart>0;
+ return `<div class="card loan"><div class="sum"><div class="sn"><b>${esc(codeOf(s.loan)||"Préstamo")}</b><small>Entrega ${dmy(s.loan.deliveryDate)}</small></div>
  <div class="sd"><span>Lím: ${dmy(s.due)}</span></div>
  <div class="sa">${S(s.loan.amount)}</div>
  <div class="si"><span>${S(s.ce)} (${s.loan.earlyRate}%)</span><b>${S(s.cm)} (${s.loan.monthlyRate}%)</b></div>
@@ -283,14 +313,14 @@ function loanCard(s){return `<div class="card loan"><div class="sum"><div class=
  <details><summary>Ver ficha y saldos</summary>${ficha(s)}
  <div class="m"><span>Capital pendiente <b>${S(s.remP)}</b></span><span>Interés pendiente <b>${S(s.remI)}</b></span><span>Total al vencer <b>${S(s.pendDue)}</b></span>${(s.loan.partners||[]).length&&((s.loan.partners||[]).length>1||myShare(s.loan)!==1)?`<span>Tu parte: <b>${shText(s.loan)}</b></span><span>Socios: <b>${s.loan.partners.map(p=>esc(p.name)+" "+p.pct+"%").join(" · ")}</b></span>`:""}</div>
  <div class="row" style="margin:8px 0 0"><button class="btn sm" data-print="${s.loan.id}">🖨️ Imprimir ficha</button><button class="btn ghost sm" data-editloan="${s.loan.id}">✎ Editar préstamo</button></div></details>
- <div class="row" style="margin:6px 0 0">${s.st!=="pagado"?`<button class="btn sm" data-pay="${s.loan.id}">Registrar pago</button>`:""}<button class="btn ghost sm" data-hist="${s.loan.id}">Historial de pagos (${s.count})</button><button class="btn ghost sm" data-del="${s.loan.id}">Eliminar</button></div></div>`}
+ <div class="row" style="margin:6px 0 0;align-items:center">${s.st!=="pagado"?`<button class="btn sm" data-pay="${s.loan.id}">Registrar pago</button>`:""}<button class="btn ghost sm" data-hist="${s.loan.id}">Historial de pagos (${s.count})</button><button class="btn ghost sm" data-del="${s.loan.id}">Eliminar</button>${showPartialRem?`<span class="partial-rem" style="margin-left:auto;font-size:12px;font-weight:600;color:var(--warn,#D97706)">Falta por pagar: ${S(s.remainingPart)}</span>`:""}</div></div>`}
 function vPrestamos(sums){
- const n=t=>t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
- const by={};sums.forEach(s=>{(by[s.loan.dni]=by[s.loan.dni]||[]).push(s)});
- let C=Object.entries(by).map(([dni,l])=>{const r=l.slice().sort((a,b)=>b.loan.deliveryDate.localeCompare(a.loan.deliveryDate))[0];return{dni,name:r.name,phone:r.loan.phone}});
+ const n=t=>normKey(t);
+ const by={};sums.forEach(s=>{(by[clientKeyOf(s.loan)]=by[clientKeyOf(s.loan)]||[]).push(s)});
+ let C=Object.entries(by).map(([ckey,l])=>{const r=l.slice().sort((a,b)=>b.loan.deliveryDate.localeCompare(a.loan.deliveryDate))[0];return{ckey,dni:r.loan.dni,name:r.name,phone:r.loan.phone}});
  C=C.filter(c=>!q||n(c.name+" "+c.dni+" "+(c.phone||"")).includes(n(q))).sort((a,b)=>a.name.localeCompare(b.name,"es"));
  return `<div class="row"><input id="q" placeholder="Buscar por nombre, DNI o celular" value="${esc(q)}"></div>
- ${C.length?C.map(c=>`<div class="card cli" data-client="${esc(c.dni)}"><b>${esc(c.name)}</b><small>Cel. ${esc(c.phone||"—")} · DNI ${esc(c.dni)}</small></div>`).join(""):`<div class="card empty">Aún no hay clientes. Crea el primero con "+ Nuevo préstamo".</div>`}`}
+ ${C.length?C.map(c=>`<div class="card cli" data-client="${esc(c.ckey)}"><b>${esc(c.name)}</b><small>Cel. ${esc(c.phone||"—")} · DNI ${esc(c.dni)}</small></div>`).join(""):`<div class="card empty">Aún no hay clientes. Crea el primero con "+ Nuevo préstamo".</div>`}`}
 function vHistorial(){
  const rows=[...DB.payments].sort((a,b)=>b.date.localeCompare(a.date));
  if(!rows.length)return `<div class="card empty">Aún no hay pagos registrados.</div>`;
@@ -451,14 +481,30 @@ $("#saveLoan").onclick=()=>{
  parts.forEach(p=>{if(!p.uid)delete p.uid});
  if(Math.abs(parts.reduce((a,p)=>a+p.pct,0)-100)>.01){say("Los porcentajes de los socios deben sumar 100 %.");return}
  const d={firstName:f("fn"),lastName:f("ln"),dni:f("dni"),phone:f("ph"),amount:amt,monthlyRate:+f("mr")||0,earlyRate:+f("er")||0,deliveryDate:f("dd"),dueDate:f("due"),notes:f("nt"),partners:parts,partnerUids:[...new Set(parts.map(p=>p.uid).filter(Boolean))]};
- if(editLoan)Object.assign(DB.loans.find(x=>x.id===editLoan),d);else DB.loans.push({id:nid("L"),number:nextNumber(),createdAt:new Date().toISOString(),...d});
+ if(editLoan){
+  const curLoan=DB.loans.find(x=>x.id===editLoan);
+  if(curLoan&&curLoan.dni!==d.dni)d.number=nextReceiptNumber(d.dni);
+  Object.assign(curLoan,d);
+ }else{
+  DB.loans.push({id:nid("L"),number:nextReceiptNumber(d.dni),createdAt:new Date().toISOString(),...d});
+ }
  save();$("#dLoan").close();tab="prestamos";render()};
-function refreshClient(){const d=$("#dCli");if(d.open&&d.dataset.dni)openClient(d.dataset.dni,true)}
-function openClient(dni,keep){const ls=DB.loans.filter(l=>l.dni===dni).sort((a,b)=>b.deliveryDate.localeCompare(a.deliveryDate));if(!ls.length){if(keep)$("#dCli").close();return}
- const ss=ls.map(l=>summary(l)),l0=ls[0],sm=f=>r2(ss.reduce((a,x)=>a+f(x),0));$("#dCli").dataset.dni=dni;$("#cTitle").textContent=l0.firstName+" "+l0.lastName;
- $("#cBody").innerHTML=`<p class="am" style="text-align:left">Cel. ${esc(l0.phone||"—")} · DNI ${esc(dni)}</p><div class="grid" style="margin-bottom:10px"><div class="card kpi"><small>Préstamos</small><b>${ls.length}</b></div><div class="card kpi"><small>Total prestado</small><b>${S(sm(x=>x.loan.amount))}</b></div><div class="card kpi"><small>Total cobrado</small><b>${S(sm(x=>x.total))}</b></div><div class="card kpi"><small>Por cobrar</small><b>${S(sm(x=>x.pendDue))}</b></div></div>${ss.map(loanCard).join("")}`;
+function refreshClient(){const d=$("#dCli");if(d.open&&d.dataset.ckey)openClient(d.dataset.ckey,true)}
+function openClient(ckey,keep){
+ const ls=loansByClientKey(ckey).sort((a,b)=>b.deliveryDate.localeCompare(a.deliveryDate));
+ if(!ls.length){if(keep)$("#dCli").close();return}
+ const ss=ls.map(l=>summary(l)),l0=ls[0],sm=f=>r2(ss.reduce((a,x)=>a+f(x),0));
+ $("#dCli").dataset.ckey=ckey;
+ $("#cTitle").textContent=l0.firstName+" "+l0.lastName;
+ $("#cBody").innerHTML=`<div class="cli-top-fixed"><div class="cli-meta-row"><p class="am" style="text-align:left;margin:0">Cel. ${esc(l0.phone||"—")} · DNI ${esc(l0.dni)}</p><button class="btn sm" type="button" id="cliNewLoanTop">+ Nuevo préstamo</button></div><div class="grid" style="margin-bottom:10px"><div class="card kpi"><small>Préstamos</small><b>${ls.length}</b></div><div class="card kpi"><small>Total prestado</small><b>${S(sm(x=>x.loan.amount))}</b></div><div class="card kpi"><small>Total cobrado</small><b>${S(sm(x=>x.total))}</b></div><div class="card kpi"><small>Por cobrar</small><b>${S(sm(x=>x.pendDue))}</b></div></div></div><div class="cli-hist-scroll">${ss.map(loanCard).join("")}</div>`;
+ const topBtn=$("#cliNewLoanTop");
+ if(topBtn)topBtn.onclick=()=>$("#cNew").click();
  if(!keep)$("#dCli").showModal()}
-$("#cNew").onclick=()=>{const l=DB.loans.find(x=>x.dni===$("#dCli").dataset.dni);$("#dCli").close();openLoanForm(null,{firstName:l.firstName,lastName:l.lastName,dni:l.dni,phone:l.phone})};
+$("#cNew").onclick=()=>{
+ const ls=loansByClientKey($("#dCli").dataset.ckey);
+ const l=ls[0];if(!l)return;
+ $("#dCli").close();
+ openLoanForm(null,{firstName:l.firstName,lastName:l.lastName,dni:l.dni,phone:l.phone})};
 $("#savePay").onclick=()=>{
  const id=$("#dPay").dataset.id,ed=$("#dPay").dataset.edit,l=DB.loans.find(x=>x.id===id),dt=$("#pdate").value||iso(),s=summary(l,dt,3,ed||null),a=r2(+$("#pamt").value),c=$("#pcat").value;
  if(!(a>0)){say("Ingresa un monto válido.");return}
@@ -481,11 +527,71 @@ function showAuth(){document.querySelectorAll("dialog[open]").forEach(d=>d.close
 const avHTML=(a,sz)=>a&&a.avatar?`<img class="av" style="width:${sz}px;height:${sz}px" src="${esc(a.avatar)}" alt="">`:`<span class="av" style="width:${sz}px;height:${sz}px;font-size:${Math.round(sz*.45)}px">${esc(((a&&a.name)||"?").trim().charAt(0).toUpperCase())}</span>`;
 function setWho(){const a=ACC();$("#who").innerHTML=a?avHTML(a,28)+esc(a.name):""}
 const saldoLocal=()=>{const m=sharesMap();return r2((DB.capital||0)-DB.loans.reduce((a,l)=>a+l.amount*m[l.id],0)+DB.payments.reduce((a,p)=>a+p.amount*(m[p.loanId]??1),0)-DB.expenses.reduce((a,e)=>a+e.amount,0))};
-function accountsList(){const a=ACC();return a?[{uid:"me",name:a.name,username:a.user,avatar:a.avatar,status:"activo",saldo:saldoMine(),me:true}]:[]}
-const socioActions=x=>"";
+function socioMetrics(){
+ const sums=DB.loans.map(l=>summary(l));
+ const map=new Map();
+ const ensure=name=>{
+  const k=normKey(name||"Socio");
+  if(!map.has(k)){
+   map.set(k,{name:String(name||"Socio").trim()||"Socio",hasActiveLoan:false,invested:0,inStreet:0,toCollect:0,interestEarned:0});
+  }
+  return map.get(k);
+ };
+ sums.forEach(s=>{
+  partnersOf(s.loan).forEach(p=>{
+   const o=ensure(p.name);
+   const f=(Number(p.pct)||0)/100;
+   o.invested=r2(o.invested+s.loan.amount*f);
+   o.interestEarned=r2(o.interestEarned+s.ip*f);
+   if(s.st!=="pagado"){
+    o.hasActiveLoan=true;
+    o.inStreet=r2(o.inStreet+s.remP*f);
+    o.toCollect=r2(o.toCollect+s.pendDue*f);
+   }
+  });
+ });
+ return map;
+}
+function accountsList(){
+ const a=ACC();
+ const metrics=socioMetrics();
+ const list=[];
+ if(a){
+  const k=normKey(a.name||a.user||"Yo");
+  const m=metrics.get(k);
+  list.push({
+   uid:"me",
+   name:a.name,
+   username:a.user,
+   avatar:a.avatar,
+   status:"activo",
+   saldo:saldoMine(),
+   inStreet:m?m.inStreet:0,
+   toCollect:m?m.toCollect:0,
+   me:true
+  });
+  metrics.delete(k);
+ }
+ metrics.forEach(m=>{
+  const activo=m.hasActiveLoan||m.toCollect>0;
+  list.push({
+   uid:null,
+   name:m.name,
+   username:"",
+   avatar:null,
+   status:activo?"activo":"inactivo",
+   saldo:r2(m.toCollect),
+   inStreet:m.inStreet,
+   toCollect:m.toCollect,
+   me:false
+  });
+ });
+ return list;
+}
+const socioActions=x=>`<small style="color:var(--mut)">En calle: ${S(x.inStreet||0)} · Por cobrar: ${S(x.toCollect||0)}</small>`;
 function vSocios(){const L=accountsList(),act=L.filter(x=>x.status==="activo");
- return `<div class="grid"><div class="card kpi"><small>Cuentas activas</small><b>${act.length}</b></div><div class="card kpi"><small>Saldo total de las cuentas activas</small><b>${S(r2(act.reduce((a,x)=>a+x.saldo,0)))}</b></div></div>
- <div class="card tablewrap"><table><tr><th>Socio</th><th>Estado</th><th>Saldo actual</th><th></th></tr>${L.map(x=>`<tr><td><span style="display:inline-flex;align-items:center">${avHTML({name:x.name,avatar:x.avatar},28)}${esc(x.name)}${x.me?" <small style='color:var(--mut)'>&nbsp;(tú)</small>":""}</span></td><td><span class="badge ${x.status==="activo"?"pagado":"vencido"}">${x.status==="activo"?"Activo":"Desvinculado"}</span></td><td><b>${S(x.saldo)}</b></td><td>${socioActions(x)}</td></tr>`).join("")}</table></div>`}
+ return `<div class="grid"><div class="card kpi"><small>Socios activos</small><b>${act.length}</b></div><div class="card kpi"><small>Saldo total de socios activos</small><b>${S(r2(act.reduce((a,x)=>a+x.saldo,0)))}</b></div></div>
+ <div class="card tablewrap"><table><tr><th>Socio</th><th>Estado</th><th>Saldo actual</th><th>Detalle</th></tr>${L.map(x=>`<tr><td><span style="display:inline-flex;align-items:center">${avHTML({name:x.name,avatar:x.avatar},28)}${esc(x.name)}${x.me?" <small style='color:var(--mut)'>&nbsp;(tú)</small>":""}</span></td><td><span class="badge ${x.status==="activo"?"pagado":"vencido"}">${x.status==="activo"?"Activo":"Inactivo"}</span></td><td><b>${S(x.saldo)}</b></td><td>${socioActions(x)}</td></tr>`).join("")}</table></div>`}
 
 /* ===================== Autenticación (JWT) y perfil ===================== */
 const busy=(s,on)=>{const b=document.querySelector(s);if(b)b.disabled=on};
