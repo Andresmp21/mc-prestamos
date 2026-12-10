@@ -330,16 +330,9 @@ function vPrestamos(sums){
 function vHistorial(){
  const rows=[...DB.payments].sort((a,b)=>b.date.localeCompare(a.date));
  if(!rows.length)return `<div class="card empty">Aún no hay pagos registrados.</div>`;
- const sumMap=new Map(DB.loans.map(l=>[l.id,summary(l)]));
  const nm=id=>{const l=DB.loans.find(x=>x.id===id);return l?l.firstName+" "+l.lastName:"—"};
- const partRem=p=>{
-  if(p.category!=="pago_por_partes")return"";
-  const s=sumMap.get(p.loanId);
-  if(!s||s.st==="pagado"||!(s.pendDue>0))return"";
-  return `<div class="partial-due" style="margin-top:4px">Falta pagar: ${S(s.pendDue)}</div>`;
- };
  return `<div class="card tablewrap"><table><tr><th>Fecha</th><th>Cliente</th><th>Tipo</th><th>Método</th><th>Capital</th><th>Interés</th><th>Total</th><th></th></tr>
- ${rows.map(p=>`<tr><td>${dmy(p.date)}</td><td>${esc(nm(p.loanId))}</td><td>${CATS[p.category]}${partRem(p)}</td><td>${p.method}</td><td>${S(p.principalPortion)}</td><td>${S(p.interestPortion)}</td><td><b>${S(p.amount)}</b></td><td><button class="btn ghost sm" data-editpay="${p.id}">✎</button> <button class="btn ghost sm" data-delpay="${p.id}">✕</button></td></tr>`).join("")}</table></div>`}
+ ${rows.map(p=>`<tr><td>${dmy(p.date)}</td><td>${esc(nm(p.loanId))}</td><td>${CATS[p.category]}</td><td>${p.method}</td><td>${S(p.principalPortion)}</td><td>${S(p.interestPortion)}</td><td><b>${S(p.amount)}</b></td><td><button class="btn ghost sm" data-editpay="${p.id}">✎</button> <button class="btn ghost sm" data-delpay="${p.id}">✕</button></td></tr>`).join("")}</table></div>`}
 let calM=iso().slice(0,7),calSel=iso(),gasMonth=iso().slice(0,7),editGas=null;
 const lbm=k=>new Date(k+"-15T00:00:00Z").toLocaleDateString("es-PE",{month:"short",year:"2-digit",timeZone:"UTC"});
 const catName=c=>(c||"").trim()||"Otros",ckey=c=>catName(c).toLowerCase();
@@ -402,7 +395,7 @@ function openPay(id,payId){
  $("#pTitle").textContent=(p?"Editar pago de ":"Pago de ")+s.name;$("#savePay").textContent=p?"Guardar cambios":"Registrar";
  $("#pInfo").textContent=`Interés pendiente ${S(s.remI)} · Capital pendiente ${S(s.remP)} · Total al vencer ${S(s.pendDue)}`;
  $("#pdate").value=p?p.date:iso();$("#pcat").value=p?p.category:"interes";$("#pmet").value=p?p.method:"Efectivo";
- $("#pamt").value=p?p.amount:(s.remI||"");if(p)$("#pamt").dataset.t=1;else delete $("#pamt").dataset.t;prev();disableAutocomplete($("#dPay"));$("#dPay").showModal()}
+ $("#pamt").value=p?p.amount:(s.remI||"");if(p)$("#pamt").dataset.t=1;else delete $("#pamt").dataset.t;prev();$("#dPay").showModal()}
 function alloc(s,a,c){const r=split({amount:r2(a),category:c,remP:s.remP,remI:c==="cancelacion_anticipada"?s.remIE:s.remI});return{m:0,p:r.p,i:r.i}}
 function prev(){
  const l=DB.loans.find(x=>x.id===$("#dPay").dataset.id);if(!l)return;const s=summary(l,$("#pdate").value||iso(),3,$("#dPay").dataset.edit||null);
@@ -414,7 +407,7 @@ function prev(){
 document.addEventListener("click",e=>{
  const t=e.target;
  const ey=t.closest&&t.closest("[data-eye]");if(ey){const i=$("#"+ey.dataset.eye);i.type=i.type==="password"?"text":"password";ey.textContent=i.type==="password"?"👁":"🙈";return}
- if(t.id==="capAdd"){$("#capInfo").textContent="Aportado hasta ahora: "+S(DB.capital);$("#capIn").value="";$("#capSet").value="";disableAutocomplete($("#dCap"));$("#dCap").showModal();return}
+ if(t.id==="capAdd"){$("#capInfo").textContent="Aportado hasta ahora: "+S(DB.capital);$("#capIn").value="";$("#capSet").value="";$("#dCap").showModal();return}
  const dd=t.closest&&t.closest("[data-day]");if(dd){calSel=dd.dataset.day;render();return}
  if(t.dataset.cal){calM=addM(calM+"-01",+t.dataset.cal).slice(0,7);render();return}
  if(t.dataset.print){openPrint(t.dataset.print);return}
@@ -462,27 +455,19 @@ function resolveUid(n){const a=accountsList().find(x=>x.uid!=="me"&&x.status==="
 function hideSug(){document.querySelectorAll(".sg").forEach(x=>x.remove())}
 function showSug(inp){hideSug();const q=normT(inp.value),list=sugItems().filter(x=>normT(x.name).includes(q)&&normT(x.name)!==q).slice(0,8);if(!list.length)return;
  const box=document.createElement("div");box.className="sg";box.innerHTML=list.map(x=>`<div class="sgi" data-uid="${esc(x.uid)}">${esc(x.name)}</div>`).join("");inp.parentElement.append(box)}
-document.addEventListener("focusin",e=>{if(e.target&&e.target.matches&&e.target.matches("input:not([type=password]),textarea,select"))e.target.setAttribute("autocomplete","off");if(false){if(e.target.classList&&e.target.classList.contains("pn"))showSug(e.target)}});
+document.addEventListener("focusin",e=>{if(e.target.classList&&e.target.classList.contains("pn"))showSug(e.target)});
 document.addEventListener("mousedown",e=>{const it=e.target.closest&&e.target.closest(".sgi");if(it){e.preventDefault();const inp=it.closest(".prow").querySelector(".pn");inp.value=it.textContent;inp.dataset.uid=it.dataset.uid||"";hideSug()}else if(!(e.target.classList&&e.target.classList.contains("pn")))hideSug()});
 function addPRow(name,pct,uid){const d=document.createElement("div");d.className="prow";d.innerHTML=`<input class="pn" autocomplete="off" placeholder="Socio o usuario" data-uid="${esc(uid||"")}" value="${esc(name)}"><input class="pp" type="number" min="0" max="100" step="0.01" placeholder="%" value="${pct}"><button class="btn ghost sm pdel" type="button">✕</button>`;$("#partners").append(d)}
 function updPSum(){const t=r2([...document.querySelectorAll(".pp")].reduce((a,i)=>a+(+i.value||0),0));$("#pSum").textContent="Total: "+t+" %";$("#pSum").style.color=Math.abs(t-100)<.01?"var(--ok)":"var(--bad)"}
-function disableAutocomplete(root){
- const scope=root||document;
- scope.querySelectorAll("input,textarea,select").forEach(el=>{
-  if(el.type==="password")return;
-  el.setAttribute("autocomplete","off");
- });
-}
-function openLoanForm(l,pre){editLoan=l?l.id:null;const a=ACC()||{name:"Yo"},v=l||pre||{},set=(i,x)=>{const el=$("#"+i);if(!el)return;el.value=x??"";if(el.tagName==="INPUT"||el.tagName==="TEXTAREA")el.setAttribute("autocomplete","off")};
+function openLoanForm(l,pre){editLoan=l?l.id:null;const a=ACC()||{name:"Yo"},v=l||pre||{},set=(i,x)=>{$("#"+i).value=x??""};
  $("#lTitle").textContent=l?"Editar ficha de préstamo":"Nueva ficha de préstamo";$("#saveLoan").textContent=l?"Guardar cambios":"Guardar";
  set("fn",v.firstName);set("ln",v.lastName);set("dni",v.dni);set("ph",v.phone);set("amt",l?l.amount:"");set("dd",l?l.deliveryDate:iso());set("due",l?l.dueDate:addM(iso(),1));
  set("mr",l?l.monthlyRate:10);set("er",l?l.earlyRate:5);set("nt",l?l.notes:"");
  $("#partners").innerHTML="";(l&&l.partners&&l.partners.length?l.partners:[{name:a.name,pct:100,uid:a.uid}]).forEach(p=>addPRow(p.name,p.pct,p.uid));
- updPSum();calc();disableAutocomplete($("#dLoan"));$("#dLoan").showModal()}
-function openHist(id){const l=DB.loans.find(x=>x.id===id),s=summary(l);$("#hTitle").textContent="Pagos de "+l.firstName+" "+l.lastName;
+ updPSum();calc();$("#dLoan").showModal()}
+function openHist(id){const l=DB.loans.find(x=>x.id===id);$("#hTitle").textContent="Pagos de "+l.firstName+" "+l.lastName;
   const ps=DB.payments.filter(p=>p.loanId===l.id).sort((a,b)=>b.date.localeCompare(a.date));
-  const partRem=p=>(p.category==="pago_por_partes"&&s.st!=="pagado"&&s.pendDue>0)?`<div class="partial-due" style="margin-top:4px">Falta pagar: ${S(s.pendDue)}</div>`:"";
-  $("#hBody").innerHTML=ps.length?`<table><tr><th>Fecha</th><th>Tipo</th><th>Capital</th><th>Interés</th><th></th></tr>${ps.map(p=>`<tr><td>${dmy(p.date)}</td><td>${CATS[p.category]}${partRem(p)}</td><td>${S(p.principalPortion)}</td><td>${S(p.interestPortion)}</td><td><button class="btn ghost sm" data-editpay="${p.id}">✎</button> <button class="btn ghost sm" data-delpay="${p.id}">✕</button></td></tr>`).join("")}</table>`:`<div class="empty">Sin pagos.</div>`;
+  $("#hBody").innerHTML=ps.length?`<table><tr><th>Fecha</th><th>Tipo</th><th>Capital</th><th>Interés</th><th></th></tr>${ps.map(p=>`<tr><td>${dmy(p.date)}</td><td>${CATS[p.category]}</td><td>${S(p.principalPortion)}</td><td>${S(p.interestPortion)}</td><td><button class="btn ghost sm" data-editpay="${p.id}">✎</button> <button class="btn ghost sm" data-delpay="${p.id}">✕</button></td></tr>`).join("")}</table>`:`<div class="empty">Sin pagos.</div>`;
   if(!$("#dHist").open)$("#dHist").showModal()}
 $("#capSave").onclick=()=>{const add=+$("#capIn").value,set=$("#capSet").value;
  if(set!==""){if(!(+set>=0)){say("Escribe un monto válido.");return}DB.capital=r2(+set)}
@@ -517,40 +502,11 @@ function openClient(ckey,keep){
  const ls=loansByClientKey(ckey).sort((a,b)=>b.deliveryDate.localeCompare(a.deliveryDate));
  if(!ls.length){if(keep)$("#dCli").close();return}
  const ss=ls.map(l=>summary(l)),l0=ls[0],sm=f=>r2(ss.reduce((a,x)=>a+f(x),0));
- const dlg=$("#dCli");
- dlg.dataset.ckey=ckey;
+ $("#dCli").dataset.ckey=ckey;
  $("#cTitle").textContent=(l0.firstName+" "+l0.lastName).trim()||"Cliente";
  if($("#cSub"))$("#cSub").textContent=`Cel. ${l0.phone||"—"} · DNI ${l0.dni}`;
- $("#cBody").innerHTML=`<div class="cli-modal-shell" style="display:flex;flex-direction:column;gap:10px;max-height:78vh;overflow:hidden">
-  <div class="cli-fixed-top" style="flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:10px">
-   <span style="font-size:12px;color:var(--mut)">Cel. ${esc(l0.phone||"—")} · DNI ${esc(l0.dni)}</span>
-   <button class="btn sm" type="button" data-cli-new="1">+ Nuevo préstamo</button>
-  </div>
-  <div class="cli-fixed-summary" style="flex:0 0 auto">
-   <div class="grid" style="margin:0">
-    <div class="card kpi"><small>Préstamos</small><b>${ls.length}</b></div>
-    <div class="card kpi"><small>Total prestado</small><b>${S(sm(x=>x.loan.amount))}</b></div>
-    <div class="card kpi"><small>Total cobrado</small><b>${S(sm(x=>x.total))}</b></div>
-    <div class="card kpi"><small>Por cobrar</small><b>${S(sm(x=>x.pendDue))}</b></div>
-   </div>
-  </div>
-  <div class="cli-history-frame" style="flex:1 1 auto;min-height:0;overflow:hidden;border-radius:12px;border:1px solid var(--bd);padding:6px;box-sizing:border-box">
-   <div class="cli-history-scroll" style="height:100%;max-height:100%;overflow-y:auto;padding-right:4px;box-sizing:border-box">${ss.map(loanCard).join("")}</div>
-  </div>
-  <div class="cli-fixed-foot" style="flex:0 0 auto;display:flex;justify-content:flex-end;gap:8px;padding-top:6px;border-top:1px solid var(--bd)">
-   <button class="btn ghost sm" type="button" data-cli-close="1">Cerrar</button>
-  </div>
- </div>`;
- const bNew=$("[data-cli-new]",$("#cBody"));
- if(bNew)bNew.onclick=()=>{
-  const curLs=loansByClientKey(dlg.dataset.ckey);
-  const base=curLs[0];if(!base)return;
-  dlg.close();
-  openLoanForm(null,{firstName:base.firstName,lastName:base.lastName,dni:base.dni,phone:base.phone});
- };
- const bClose=$("[data-cli-close]",$("#cBody"));
- if(bClose)bClose.onclick=()=>dlg.close();
- if(!keep)dlg.showModal()}
+ $("#cBody").innerHTML=`<div class="cli-fixed-summary"><div class="grid"><div class="card kpi"><small>Préstamos</small><b>${ls.length}</b></div><div class="card kpi"><small>Total prestado</small><b>${S(sm(x=>x.loan.amount))}</b></div><div class="card kpi"><small>Total cobrado</small><b>${S(sm(x=>x.total))}</b></div><div class="card kpi"><small>Por cobrar</small><b>${S(sm(x=>x.pendDue))}</b></div></div></div><div class="cli-history-frame"><div class="cli-history-scroll">${ss.map(loanCard).join("")}</div></div>`;
+ if(!keep)$("#dCli").showModal()}
 $("#cNew").onclick=()=>{
  const ls=loansByClientKey($("#dCli").dataset.ckey);
  const l=ls[0];if(!l)return;
