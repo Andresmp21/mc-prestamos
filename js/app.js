@@ -429,7 +429,7 @@ document.addEventListener("click",e=>{
  if(t.id==="avUp"){$("#avFile").click();return}
  if(t.id==="avDel"){const a=ACC();delete a.avatar;putAcc(a);setWho();render();return}
  if(t.id==="pfSave"){saveProfile();return}
- if(t.dataset.tab){tab=t.dataset.tab;render()}
+ if(t.dataset.tab){tab=t.dataset.tab;if(tab==="socios")pruneOnlineSocios();render()}
  if(t.id==="addGasto"){const a=r2(+$("#gm").value),d=$("#gd").value.trim();if(!(a>0)||!d){say("Ingresa descripción y monto.");return}
   const o={date:$("#gf").value||iso(),description:d,category:$("#gc").value,amount:a};if(editGas){Object.assign(DB.expenses.find(e=>e.id===editGas),o);editGas=null}else DB.expenses.push({id:nid("G"),...o});save();render()}
  if(t.dataset.delgas){const g=DB.expenses.find(x=>x.id===t.dataset.delgas);if(g){DB.expenses=DB.expenses.filter(x=>x.id!==g.id);save();render();say("Gasto eliminado.",()=>{DB.expenses.push(g);save();render()})}return}
@@ -616,10 +616,51 @@ function accountsList(){
  });
  return list;
 }
+const ONLINE_WINDOW_MS=45000;
+const ONLINE_MAP=new Map();
+function touchOnlineSocio(info){
+ if(!info)return;
+ const k=normKey(info.name||info.username||info.uid||"");
+ if(!k)return;
+ ONLINE_MAP.set(k,{name:String(info.name||info.username||"Socio").trim()||"Socio",uid:info.uid||"",avatar:info.avatar||null,lastSeen:Date.now()});
+}
+function pruneOnlineSocios(){
+ const now=Date.now();
+ if(ME&&!document.hidden){
+  touchOnlineSocio({uid:"me",name:ME.name||ME.user||"Tú",username:ME.user||"",avatar:ME.avatar||null});
+ }
+ ONLINE_MAP.forEach((v,k)=>{if(now-(v.lastSeen||0)>ONLINE_WINDOW_MS)ONLINE_MAP.delete(k)});
+}
+function isSocioOnline(x){
+ pruneOnlineSocios();
+ if(x&&x.me)return !!(ME&&!document.hidden);
+ const k=normKey((x&&(x.name||x.username))||"");
+ const hit=k&&ONLINE_MAP.get(k);
+ return !!(hit&&(Date.now()-(hit.lastSeen||0)<=ONLINE_WINDOW_MS));
+}
+function onlineSociosList(){
+ pruneOnlineSocios();
+ const L=accountsList().filter(x=>isSocioOnline(x));
+ if(L.length)return L;
+ if(ME&&!document.hidden){
+  return [{uid:"me",name:ME.name||ME.user||"Tú",username:ME.user||"",avatar:ME.avatar||null,status:"activo",saldo:saldoMine(),inStreet:0,toCollect:0,me:true,online:true}];
+ }
+ return [];
+}
 const socioActions=x=>`<small style="color:var(--mut)">En calle: ${S(x.inStreet||0)} · Por cobrar: ${S(x.toCollect||0)}</small>`;
-function vSocios(){const L=accountsList(),act=L.filter(x=>x.status==="activo");
- return `<div class="grid"><div class="card kpi"><small>Socios activos</small><b>${act.length}</b></div><div class="card kpi"><small>Saldo total de socios activos</small><b>${S(r2(act.reduce((a,x)=>a+x.saldo,0)))}</b></div></div>
- <div class="card tablewrap"><table><tr><th>Socio</th><th>Estado</th><th>Saldo actual</th><th>Detalle</th></tr>${L.map(x=>`<tr><td><span style="display:inline-flex;align-items:center">${avHTML({name:x.name,avatar:x.avatar},28)}${esc(x.name)}${x.me?" <small style='color:var(--mut)'>&nbsp;(tú)</small>":""}</span></td><td><span class="badge ${x.status==="activo"?"pagado":"vencido"}">${x.status==="activo"?"Activo":"Inactivo"}</span></td><td><b>${S(x.saldo)}</b></td><td>${socioActions(x)}</td></tr>`).join("")}</table></div>`}
+function vSocios(){
+ const L=accountsList().map(x=>({...x,online:isSocioOnline(x)}));
+ const act=L.filter(x=>x.status==="activo");
+ const online=onlineSociosList();
+ return `<div class="grid">
+  <div class="card kpi"><small>En línea ahora</small><b>${online.length}</b><small>${online.length?online.map(o=>esc(o.name)).join(", "):"Nadie en línea"}</small></div>
+  <div class="card kpi"><small>Socios activos</small><b>${act.length}</b></div>
+  <div class="card kpi"><small>Saldo total de socios activos</small><b>${S(r2(act.reduce((a,x)=>a+x.saldo,0)))}</b></div>
+ </div>
+ <h3>Socios en línea en este momento</h3>
+ ${online.length?`<div class="card" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">${online.map(o=>`<span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;border:1px solid var(--bd)">${avHTML({name:o.name,avatar:o.avatar},24)}<b>${esc(o.name)}</b>${o.me?"<small style='color:var(--mut)'>(tú)</small>":""}<span class="badge pagado">● En línea</span></span>`).join("")}</div>`:`<div class="card empty">No hay socios conectados en este momento.</div>`}
+ <h3>Todos los socios</h3>
+ <div class="card tablewrap"><table><tr><th>Socio</th><th>Conexión</th><th>Estado</th><th>Saldo actual</th><th>Detalle</th></tr>${L.map(x=>`<tr><td><span style="display:inline-flex;align-items:center">${avHTML({name:x.name,avatar:x.avatar},28)}${esc(x.name)}${x.me?" <small style='color:var(--mut)'>&nbsp;(tú)</small>":""}</span></td><td>${x.online?`<span class="badge pagado">● En línea</span>`:`<span style="color:var(--mut);font-size:12px">Desconectado</span>`}</td><td><span class="badge ${x.status==="activo"?"pagado":"vencido"}">${x.status==="activo"?"Activo":"Inactivo"}</span></td><td><b>${S(x.saldo)}</b></td><td>${socioActions(x)}</td></tr>`).join("")}</table></div>`}
 
 /* ===================== Autenticación (JWT) y perfil ===================== */
 const busy=(s,on)=>{const b=document.querySelector(s);if(b)b.disabled=on};
@@ -745,5 +786,6 @@ document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest
 document.addEventListener("keydown",e=>{if(e.key==="Escape")document.body.classList.remove("menu")});
 let lastDay=iso();
 function check(){if(!logged())return;if(lastDay!==iso()){lastDay=iso();render();return}calcRem(DB.loans.map(l=>summary(l)));alertsOnce()}
-setInterval(check,6e4);document.addEventListener("visibilitychange",()=>{if(!document.hidden)check()});
+setInterval(check,6e4);document.addEventListener("visibilitychange",()=>{if(!document.hidden){pruneOnlineSocios();check();if(tab==="socios"&&logged())render()}});
+setInterval(()=>{if(!logged())return;pruneOnlineSocios();if(tab==="socios")render()},15000);
 boot();
