@@ -6,10 +6,36 @@ module.exports = async (req, res) => {
   const auth = getAuthUser(req);
   if (!auth) return res.status(401).json({ error: "No autorizado" });
 
-  const { upserts = {}, deletes = {}, profile } = req.body || {};
+  const { upserts = {}, deletes = {}, profile, heartbeat, offline } = req.body || {};
   const client = await pool.connect();
 
   try {
+    await client.query(`alter table public.profiles add column if not exists last_seen timestamptz default now()`);
+
+    if (offline) {
+      await client.query(
+        `update public.profiles set last_seen = now() - interval '5 minutes' where user_id = $1`,
+        [auth.id]
+      );
+      return res.status(200).json({ ok: true });
+    }
+
+    if (heartbeat) {
+      await client.query(
+        `insert into public.profiles (user_id, name, last_seen)
+         values ($1, $2, now())
+         on conflict (user_id) do update set last_seen = now()`,
+        [auth.id, auth.name || (auth.email ? String(auth.email).split("@")[0] : "Socio")]
+      );
+      const onlineRes = await client.query(
+        `select user_id, name, avatar, last_seen,
+                (last_seen is not null and last_seen >= now() - interval '45 seconds') as online
+         from public.profiles
+         order by online desc, name asc`
+      );
+      return res.status(200).json({ ok: true, socios: onlineRes.rows || [] });
+    }
+
     await client.query("BEGIN");
 
     // 1. Upsert Préstamos
@@ -77,12 +103,14 @@ module.exports = async (req, res) => {
     // 5. Perfil / Capital
     if (profile) {
       await client.query(
-        `insert into public.profiles (user_id, name, avatar, capital)
-         values ($1, $2, $3, $4)
+        `insert into public.profiles (user_id, name, avatar, capital, last_seen)
+         values ($1, $2, $3, $4, now())
          on conflict (user_id) do update set
-           name = excluded.name, avatar = excluded.avatar, capital = excluded.capital`,
+           name = excluded.name, avatar = excluded.avatar, capital = excluded.capital, last_seen = now()`,
         [auth.id, profile.name || "", profile.avatar || null, profile.capital || 0]
       );
+    } else {
+      await client.query(`update public.profiles set last_seen = now() where user_id = $1`, [auth.id]);
     }
 
     await client.query("COMMIT");
