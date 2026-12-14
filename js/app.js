@@ -11,7 +11,7 @@ const esc=t=>String(t??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&g
 const NAMES={activo:"Activo",renovado:"Renovado",por_vencer:"Por vencer",vencido:"Vencido",pagado:"Pagado"};
 const CATS={interes:"Interés",capital_e_interes:"Capital e interés",pago_por_partes:"Por partes",cancelacion_anticipada:"Cancel. anticipada",cancelacion_total:"Cancel. total"};
 const normKey=t=>String(t||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\s+/g," ").trim();
-const clientKeyOf=l=>normKey((l.firstName||"")+" "+(l.lastName||""))+"|"+String(l.dni||"").trim();
+const clientKeyOf=l=>{const nm=normKey((l.firstName||"")+" "+(l.lastName||""));const dn=String(l.dni||"").trim();return nm+"|"+(dn==="00000000"||!dn?"00000000_"+nm:dn)};
 const loansByClientKey=ckey=>DB.loans.filter(l=>clientKeyOf(l)===ckey);
 
 /* ===================== API / Estado / Sincronización ===================== */
@@ -189,12 +189,12 @@ const dniSuffix3=dni=>{
  return digits.slice(-3).padStart(3,"0");
 };
 function nextNumber(dni=""){
- const pref=dniSuffix3(dni)+"-";
+ const pref=dniSuffix3(dni);
  let maxSeq=0;
  DB.loans.forEach(l=>{
   const raw=String(l.number||"").trim();
-  const m=raw.match(/^(\d{3})-(\d+)$/);
-  if(m&&m[1]===dniSuffix3(dni)){
+  const m=raw.match(/^(\d{3})-?(\d{3})$/);
+  if(m&&m[1]===pref){
    const seq=parseInt(m[2],10)||0;
    if(seq>maxSeq)maxSeq=seq;
   }
@@ -204,7 +204,7 @@ function nextNumber(dni=""){
 const codeOf=l=>{
  const raw=String(l.number||"").trim();
  if(!raw)return"";
- if(/^\d{3}-\d+$/.test(raw))return "N° "+raw;
+ if(/^\d{3}-\d{3}$/.test(raw))return "N° "+raw.replace("-","");
  return "N° "+raw.padStart(6,"0");
 };
 function ensureNumbers(){
@@ -310,7 +310,7 @@ const ficha=s=>`<div class="fh">
 <div class="fb"><div class="fr"><span>Fecha de Entrega</span><div>${dmy(s.loan.deliveryDate)}</div></div><div class="fr"><span>Fecha Límite</span><div>${dmy(s.due)}</div></div></div>
 <div class="fb"><div class="fr"><span>Interés a Pagar por mes</span><div>${S(s.cm)}</div></div><div class="fr"><span>Interés a Pagar antes de cumplirse el mes</span><div>${S(s.ce)}</div></div></div></div>`;
 function loanCard(s){
- const partialBadge=s.hasPartialPayment?`<span class="partial-due">Falta pagar: ${S(s.partialRemaining)}</span>`:"";
+ const partialBadge=s.hasPartialPayment?`<span class="partial-due" style="margin-left:auto;text-align:right">Falta pagar: ${S(s.partialRemaining)}</span>`:"";
  return `<div class="card loan"><div class="sum"><div class="sn"><b>${esc(codeOf(s.loan)||"Préstamo")}</b><small>Entrega ${dmy(s.loan.deliveryDate)}</small></div>
  <div class="sd"><span>Lím: ${dmy(s.due)}</span></div>
  <div class="sa">${S(s.loan.amount)}</div>
@@ -536,7 +536,7 @@ function openClient(ckey,keep){
    </div>
   </div>
   <div class="cli-history-frame" style="flex:1 1 auto;min-height:0;overflow:hidden;border-radius:12px;border:1px solid var(--bd);padding:6px;box-sizing:border-box">
-   <div class="cli-history-scroll" style="height:100%;max-height:100%;overflow-y:auto;padding-right:4px;box-sizing:border-box">${ss.map(loanCard).join("")}</div>
+   <div class="cli-history-scroll" style="height:100%;max-height:100%;overflow-y:auto;scrollbar-gutter:stable;scrollbar-width:thin;padding-right:6px;box-sizing:border-box">${ss.map(loanCard).join("")}</div>
   </div>
   <div class="cli-fixed-foot" style="flex:0 0 auto;display:flex;justify-content:flex-end;gap:8px;padding-top:6px;border-top:1px solid var(--bd)">
    <button class="btn ghost sm" type="button" data-cli-close="1">Cerrar</button>
@@ -743,7 +743,6 @@ function onlineSociosList(){
  });
  return [...byKey.values()].filter(x=>x.online);
 }
-
 let SERVER_SOCIOS=[];
 function applyServerSocios(list){
  if(!Array.isArray(list))return;
