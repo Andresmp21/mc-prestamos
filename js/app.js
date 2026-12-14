@@ -604,31 +604,103 @@ function socioMetrics(){
  return map;
 }
 function accountsList(){
- const a=ACC(),metrics=socioMetrics(),list=[];
+ const a=ACC(),metrics=socioMetrics(),list=[],seen=new Set();
  if(a){
   const k=normKey(a.name||a.user||"Yo"),m=metrics.get(k);
+  seen.add(k);
   list.push({uid:"me",name:a.name,username:a.user,avatar:a.avatar,status:"activo",saldo:saldoMine(),inStreet:m?m.inStreet:0,toCollect:m?m.toCollect:0,me:true});
   metrics.delete(k);
  }
  metrics.forEach(m=>{
+  const k=normKey(m.name||"");
+  if(k)seen.add(k);
   const activo=m.hasActiveLoan||m.toCollect>0;
   list.push({uid:null,name:m.name,username:"",avatar:null,status:activo?"activo":"inactivo",saldo:r2(m.toCollect),inStreet:m.inStreet,toCollect:m.toCollect,me:false});
+ });
+ const now=Date.now();
+ ONLINE_MAP.forEach((v,k)=>{
+  if(now-(v.lastSeen||0)>ONLINE_WINDOW_MS||seen.has(k))return;
+  seen.add(k);
+  list.push({uid:v.uid||k,name:v.name,username:v.username||"",avatar:v.avatar||null,status:"activo",saldo:0,inStreet:0,toCollect:0,me:false});
  });
  return list;
 }
 const ONLINE_WINDOW_MS=45000;
+const PRESENCE_KEY="mcp_presence_peers_v1";
+const TAB_ID="tab_"+Math.random().toString(36).slice(2,10);
 const ONLINE_MAP=new Map();
-function touchOnlineSocio(info){
+const BC=(typeof BroadcastChannel!=="undefined")?new BroadcastChannel("mcp_presence_v1"):null;
+
+function readPeerStorage(){
+ try{
+  const raw=localStorage.getItem(PRESENCE_KEY);
+  if(!raw)return{};
+  const obj=JSON.parse(raw);
+  return obj&&typeof obj==="object"?obj:{};
+ }catch(e){return{}}
+}
+function writePeerStorage(obj){
+ try{localStorage.setItem(PRESENCE_KEY,JSON.stringify(obj))}catch(e){}
+}
+function broadcastPresence(type="heartbeat"){
+ const now=Date.now();
+ const entry=(ME&&!document.hidden)?{
+  tabId:TAB_ID,
+  uid:ME.id||ME.user||"user",
+  name:String(ME.name||ME.user||"Socio").trim()||"Socio",
+  username:ME.user||"",
+  avatar:ME.avatar||null,
+  lastSeen:now,
+  online:type!=="offline"
+ }:{tabId:TAB_ID,online:false,lastSeen:now};
+
+ const peers=readPeerStorage();
+ if(entry.online){
+  peers[TAB_ID]=entry;
+ }else{
+  delete peers[TAB_ID];
+ }
+ Object.keys(peers).forEach(tid=>{
+  const p=peers[tid];
+  if(!p||p.online===false||(now-(p.lastSeen||0)>ONLINE_WINDOW_MS))delete peers[tid];
+ });
+ writePeerStorage(peers);
+
+ if(BC){
+  try{BC.postMessage({type,entry})}catch(e){}
+ }
+}
+function syncPeersFromStorage(){
+ const now=Date.now();
+ const peers=readPeerStorage();
+ Object.keys(peers).forEach(tid=>{
+  const p=peers[tid];
+  if(!p||p.online===false||(now-(p.lastSeen||0)>ONLINE_WINDOW_MS))return;
+  const k=normKey(p.name||p.username||p.uid||"");
+  if(!k)return;
+  const prev=ONLINE_MAP.get(k);
+  if(!prev||(p.lastSeen||0)>=(prev.lastSeen||0)){
+   ONLINE_MAP.set(k,{name:String(p.name||p.username||"Socio").trim()||"Socio",uid:p.uid||"",avatar:p.avatar||null,lastSeen:p.lastSeen||now,tabId:tid});
+  }
+ });
+}
+function touchOnlineSocio(info,broadcast=true){
  if(!info)return;
  const k=normKey(info.name||info.username||info.uid||"");
  if(!k)return;
  ONLINE_MAP.set(k,{name:String(info.name||info.username||"Socio").trim()||"Socio",uid:info.uid||"",avatar:info.avatar||null,lastSeen:Date.now()});
+ if(broadcast)broadcastPresence("heartbeat");
 }
 function pruneOnlineSocios(){
  const now=Date.now();
  if(ME&&!document.hidden){
-  touchOnlineSocio({uid:"me",name:ME.name||ME.user||"Tú",username:ME.user||"",avatar:ME.avatar||null});
+  const k=normKey(ME.name||ME.user||"Tú");
+  if(k)ONLINE_MAP.set(k,{name:String(ME.name||ME.user||"Tú").trim()||"Tú",uid:"me",username:ME.user||"",avatar:ME.avatar||null,lastSeen:now,me:true});
+  broadcastPresence("heartbeat");
+ }else if(ME&&document.hidden){
+  broadcastPresence("heartbeat");
  }
+ syncPeersFromStorage();
  ONLINE_MAP.forEach((v,k)=>{if(now-(v.lastSeen||0)>ONLINE_WINDOW_MS)ONLINE_MAP.delete(k)});
 }
 function isSocioOnline(x){
@@ -640,12 +712,35 @@ function isSocioOnline(x){
 }
 function onlineSociosList(){
  pruneOnlineSocios();
- const L=accountsList().filter(x=>isSocioOnline(x));
- if(L.length)return L;
- if(ME&&!document.hidden){
-  return [{uid:"me",name:ME.name||ME.user||"Tú",username:ME.user||"",avatar:ME.avatar||null,status:"activo",saldo:saldoMine(),inStreet:0,toCollect:0,me:true,online:true}];
- }
- return [];
+ const base=accountsList();
+ const byKey=new Map();
+ base.forEach(x=>{
+  const k=normKey(x.name||x.username||"");
+  if(k)byKey.set(k,{...x,online:isSocioOnline(x)});
+ });
+ const now=Date.now();
+ ONLINE_MAP.forEach((v,k)=>{
+  if(now-(v.lastSeen||0)>ONLINE_WINDOW_MS)return;
+  const isMe=!!(ME&&normKey(ME.name||ME.user||"")===k);
+  if(isMe&&document.hidden)return;
+  if(!byKey.has(k)){
+   byKey.set(k,{
+    uid:v.uid||k,
+    name:v.name,
+    username:v.username||"",
+    avatar:v.avatar||null,
+    status:"activo",
+    saldo:isMe?saldoMine():0,
+    inStreet:0,
+    toCollect:0,
+    me:isMe,
+    online:true
+   });
+  }else{
+   byKey.get(k).online=true;
+  }
+ });
+ return [...byKey.values()].filter(x=>x.online);
 }
 const socioActions=x=>`<small style="color:var(--mut)">En calle: ${S(x.inStreet||0)} · Por cobrar: ${S(x.toCollect||0)}</small>`;
 function vSocios(){
@@ -681,7 +776,7 @@ async function saveProfile(){const e=$("#pfErr"),nm=$("#pfName").value.trim(),pw
  catch(x){e.textContent=errMsg(x)}
  finally{busy("#pfSave",false)}}
 
-function enter(){ensureNumbers();$("#auth").hidden=true;setWho();render();check();cloud("ok")}
+function enter(){ensureNumbers();$("#auth").hidden=true;setWho();pruneOnlineSocios();render();check();cloud("ok")}
 
 async function startSession(user){
  $("#boot").hidden=false;
@@ -692,7 +787,7 @@ async function startSession(user){
 
 async function logout(){
  if(ME&&unsaved){try{await sync()}catch(e){}if(unsaved&&!confirm("Hay cambios sin guardar en la nube. Si cierras sesión se perderán. ¿Cerrar sesión de todos modos?"))return}
- ME=null;DB=emptyDB();SNAP=makeSnap();unsaved=false;setToken("");$("#view").innerHTML="";cloud("");
+ broadcastPresence("offline");ONLINE_MAP.clear();ME=null;DB=emptyDB();SNAP=makeSnap();unsaved=false;setToken("");$("#view").innerHTML="";cloud("");
  showAuth()}
 
 async function doLogin(){const e=$("#e1"),em=$("#lu").value.trim().toLowerCase(),pw=$("#lp").value;e.textContent="";
@@ -788,4 +883,29 @@ let lastDay=iso();
 function check(){if(!logged())return;if(lastDay!==iso()){lastDay=iso();render();return}calcRem(DB.loans.map(l=>summary(l)));alertsOnce()}
 setInterval(check,6e4);document.addEventListener("visibilitychange",()=>{if(!document.hidden){pruneOnlineSocios();check();if(tab==="socios"&&logged())render()}});
 setInterval(()=>{if(!logged())return;pruneOnlineSocios();if(tab==="socios")render()},15000);
+
+if(BC){
+ BC.onmessage=ev=>{
+  const d=ev&&ev.data;
+  if(!d||!d.entry)return;
+  const k=normKey(d.entry.name||d.entry.username||d.entry.uid||"");
+  if(!k)return;
+  if(d.type==="offline"||d.entry.online===false){
+   ONLINE_MAP.delete(k);
+  }else{
+   ONLINE_MAP.set(k,{name:String(d.entry.name||d.entry.username||"Socio").trim()||"Socio",uid:d.entry.uid||"",avatar:d.entry.avatar||null,lastSeen:d.entry.lastSeen||Date.now(),tabId:d.entry.tabId});
+  }
+  if(logged()&&tab==="socios")render();
+ };
+}
+window.addEventListener("storage",e=>{
+ if(e.key===PRESENCE_KEY){
+  ONLINE_MAP.clear();
+  pruneOnlineSocios();
+  if(logged()&&tab==="socios")render();
+ }
+});
+window.addEventListener("focus",()=>{if(logged()){pruneOnlineSocios();if(tab==="socios")render()}});
+window.addEventListener("pagehide",()=>{broadcastPresence("offline")});
+
 boot();
